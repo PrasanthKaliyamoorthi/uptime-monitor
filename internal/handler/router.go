@@ -100,8 +100,8 @@ func NewRouter(
 		adminLogsHandler:     NewAdminLogsHandler(lRepo, bRepo, tr, log),
 		adminWebhooksHandler: nil, // set below
 		adminBackupHandler:   NewAdminBackupHandler(mRepo, spRepo, wRepo, tr, log),
-		adminSettingsHandler: NewAdminSettingsHandler(settingsRepo, tokenRepo, tr, log),
-		apiHandler:           NewAPIHandler(tokenRepo, mRepo, cRepo, spRepo, incRepo, sched, log),
+		adminSettingsHandler: NewAdminSettingsHandler(settingsRepo, tokenRepo, spRepo, tr, log),
+		apiHandler:           NewAPIHandler(tokenRepo, mRepo, cRepo, spRepo, incRepo, lRepo, sched, log),
 		faviconHandler:       NewFaviconHandler(spRepo),
 		staticHandler:        staticServer,
 	}, nil

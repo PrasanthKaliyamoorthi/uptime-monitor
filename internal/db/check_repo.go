@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"uptime-monitor/internal/model"
@@ -116,6 +117,68 @@ func (r *CheckRepo) GetRecentLogs(monitorID string, limit int) ([]model.CheckLog
 		list = append(list, *l)
 	}
 	return list, nil
+}
+
+// GetLogsPaginated returns paginated check logs for a monitor with optional status ("failed"/"down"/"up") and search query.
+func (r *CheckRepo) GetLogsPaginated(monitorID, statusFilter, search string, limit, offset int) ([]model.CheckLog, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var conditions []string
+	var args []any
+
+	conditions = append(conditions, "monitor_id = ?")
+	args = append(args, monitorID)
+
+	sf := strings.ToLower(strings.TrimSpace(statusFilter))
+	if sf == "failed" || sf == "down" {
+		conditions = append(conditions, "is_success = FALSE")
+	} else if sf == "up" || sf == "success" {
+		conditions = append(conditions, "is_success = TRUE")
+	}
+
+	if s := strings.TrimSpace(search); s != "" {
+		conditions = append(conditions, "(error_type LIKE ? OR error_message LIKE ?)")
+		pattern := "%" + s + "%"
+		args = append(args, pattern, pattern)
+	}
+
+	whereSQL := "WHERE " + strings.Join(conditions, " AND ")
+
+	var total int
+	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM check_logs %s", whereSQL)
+	if err := r.db.QueryRow(countSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	queryArgs := append(append([]any{}, args...), limit, offset)
+	querySQL := fmt.Sprintf(`
+		SELECT %s
+		FROM check_logs
+		%s
+		ORDER BY checked_at DESC
+		LIMIT ? OFFSET ?
+	`, checkLogColumns, whereSQL)
+
+	rows, err := r.db.Query(querySQL, queryArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var list []model.CheckLog
+	for rows.Next() {
+		l, err := r.scanCheckLog(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		list = append(list, *l)
+	}
+	return list, total, nil
 }
 
 func (r *CheckRepo) GetLogsForWindow(monitorID string, since time.Time) ([]model.CheckLog, error) {

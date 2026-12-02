@@ -376,3 +376,134 @@ func TestAdminSettingsTokenWebHandlers(t *testing.T) {
 		t.Fatalf("Expected 302 Found on delete, got %d", w.Code)
 	}
 }
+
+func TestAPITokenPoliciesAndIsolation(t *testing.T) {
+	rt, tokenRepo, adminToken, cleanup := setupTestRouter(t)
+	defer cleanup()
+
+	adminAuth := "Bearer " + adminToken.Token
+
+	// Create two status pages
+	createSP := func(name, slug string) string {
+		body, _ := json.Marshal(map[string]any{"name": name, "slug": slug})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/status-pages", bytes.NewReader(body))
+		req.Header.Set("Authorization", adminAuth)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		rt.ServeHTTP(w, req)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("Failed to create status page %s: %d %s", slug, w.Code, w.Body.String())
+		}
+		var sp model.StatusPage
+		_ = json.Unmarshal(w.Body.Bytes(), &sp)
+		return sp.ID
+	}
+
+	sp1ID := createSP("Page One", "page-one")
+	sp2ID := createSP("Page Two", "page-two")
+
+	// Create a monitor on Page Two
+	mon2Body, _ := json.Marshal(map[string]any{
+		"status_page_id": sp2ID,
+		"name":           "Page Two Monitor",
+		"protocol":       "https",
+		"target":         "https://example.com",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/monitors", bytes.NewReader(mon2Body))
+	req.Header.Set("Authorization", adminAuth)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	rt.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("Failed to create monitor on sp2: %d", w.Code)
+	}
+	var mon2 model.Monitor
+	_ = json.Unmarshal(w.Body.Bytes(), &mon2)
+
+	// 1. Test Read-Only Admin Token
+	readToken, err := tokenRepo.CreateWithScope("ReadOnly Global", model.TokenPolicyRead, model.TokenTypeAdmin, "")
+	if err != nil {
+		t.Fatalf("Failed to create read token: %v", err)
+	}
+	readAuth := "Bearer " + readToken.Token
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/monitors", nil)
+	req.Header.Set("Authorization", readAuth)
+	w = httptest.NewRecorder()
+	rt.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("Expected 200 OK for GET with read token, got %d", w.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/monitors", bytes.NewReader(mon2Body))
+	req.Header.Set("Authorization", readAuth)
+	w = httptest.NewRecorder()
+	rt.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("Expected 403 Forbidden for POST with read token, got %d", w.Code)
+	}
+
+	// 2. Test Status Page Isolated Write Token (for sp1)
+	sp1Token, err := tokenRepo.CreateWithScope("SP1 Write", model.TokenPolicyWrite, model.TokenTypeStatusPage, sp1ID)
+	if err != nil {
+		t.Fatalf("Failed to create sp1 token: %v", err)
+	}
+	sp1Auth := "Bearer " + sp1Token.Token
+
+	// Allowed: create monitor on sp1 (even without specifying status_page_id, it scopes to sp1)
+	mon1Body, _ := json.Marshal(map[string]any{
+		"name":     "Page One Monitor",
+		"protocol": "https",
+		"target":   "https://example.org",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/monitors", bytes.NewReader(mon1Body))
+	req.Header.Set("Authorization", sp1Auth)
+	w = httptest.NewRecorder()
+	rt.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("Expected 201 Created for sp1 monitor, got %d: %s", w.Code, w.Body.String())
+	}
+	var mon1 model.Monitor
+	_ = json.Unmarshal(w.Body.Bytes(), &mon1)
+	if mon1.StatusPageID != sp1ID {
+		t.Errorf("Expected monitor to be scoped to %s, got %s", sp1ID, mon1.StatusPageID)
+	}
+
+	// Allowed: list monitors returns only sp1 monitors
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/monitors", nil)
+	req.Header.Set("Authorization", sp1Auth)
+	w = httptest.NewRecorder()
+	rt.ServeHTTP(w, req)
+	var sp1Mons []model.Monitor
+	_ = json.Unmarshal(w.Body.Bytes(), &sp1Mons)
+	if len(sp1Mons) != 1 || sp1Mons[0].ID != mon1.ID {
+		t.Errorf("Expected only 1 monitor (sp1), got %d", len(sp1Mons))
+	}
+
+	// Forbidden: access sp2's monitor
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/monitors/"+mon2.ID, nil)
+	req.Header.Set("Authorization", sp1Auth)
+	w = httptest.NewRecorder()
+	rt.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("Expected 403 Forbidden accessing sp2 monitor, got %d", w.Code)
+	}
+
+	// Forbidden: access /api/v1/tokens with isolated token
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/tokens", nil)
+	req.Header.Set("Authorization", sp1Auth)
+	w = httptest.NewRecorder()
+	rt.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("Expected 403 Forbidden accessing /api/v1/tokens with isolated token, got %d", w.Code)
+	}
+
+	// Forbidden: create status page with isolated token
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/status-pages", bytes.NewReader([]byte(`{"name":"X","slug":"x"}`)))
+	req.Header.Set("Authorization", sp1Auth)
+	w = httptest.NewRecorder()
+	rt.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("Expected 403 Forbidden creating status page with isolated token, got %d", w.Code)
+	}
+}

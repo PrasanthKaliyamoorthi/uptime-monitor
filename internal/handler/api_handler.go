@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ type APIHandler struct {
 	checkRepo      *db.CheckRepo
 	statusPageRepo *db.StatusPageRepo
 	incidentRepo   *db.IncidentRepo
+	logRepo        *db.LogRepo
 	scheduler      *checker.Scheduler
 	logger         *logger.Logger
 }
@@ -29,6 +31,7 @@ func NewAPIHandler(
 	cRepo *db.CheckRepo,
 	spRepo *db.StatusPageRepo,
 	incRepo *db.IncidentRepo,
+	lRepo *db.LogRepo,
 	sched *checker.Scheduler,
 	log *logger.Logger,
 ) *APIHandler {
@@ -38,6 +41,7 @@ func NewAPIHandler(
 		checkRepo:      cRepo,
 		statusPageRepo: spRepo,
 		incidentRepo:   incRepo,
+		logRepo:        lRepo,
 		scheduler:      sched,
 		logger:         log,
 	}
@@ -80,6 +84,8 @@ func (h *APIHandler) authenticate(r *http.Request) (*model.APIToken, bool) {
 				ID:          "env-master-token",
 				Name:        "Master Environment Token",
 				TokenPrefix: prefix,
+				Policy:      model.TokenPolicyWrite,
+				TokenType:   model.TokenTypeAdmin,
 				CreatedAt:   time.Now().UTC(),
 			}, true
 		}
@@ -121,7 +127,15 @@ func (h *APIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusUnauthorized, "Unauthorized: invalid or missing API token")
 		return
 	}
-	_ = token
+
+	// Enforce read-only policy
+	if token.Policy == model.TokenPolicyRead &&
+		r.Method != http.MethodGet &&
+		r.Method != http.MethodHead &&
+		r.Method != http.MethodOptions {
+		h.writeError(w, http.StatusForbidden, "Forbidden: token has read-only policy")
+		return
+	}
 
 	if len(subPath) == 0 {
 		h.writeJSON(w, http.StatusOK, map[string]any{
@@ -134,29 +148,44 @@ func (h *APIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resource := subPath[0]
 	switch resource {
 	case "summary":
-		h.handleSummary(w, r)
+		h.handleSummary(w, r, token)
 	case "monitors":
-		h.handleMonitors(w, r, subPath[1:])
+		h.handleMonitors(w, r, subPath[1:], token)
 	case "status-pages":
-		h.handleStatusPages(w, r, subPath[1:])
+		h.handleStatusPages(w, r, subPath[1:], token)
 	case "incidents":
-		h.handleIncidents(w, r, subPath[1:])
+		h.handleIncidents(w, r, subPath[1:], token)
+	case "logs":
+		h.handleSystemLogs(w, r, token)
 	case "tokens":
-		h.handleTokens(w, r, subPath[1:])
+		h.handleTokens(w, r, subPath[1:], token)
 	default:
 		h.writeError(w, http.StatusNotFound, "Resource not found")
 	}
 }
 
+// isIsolated checks whether the token is scoped to a single status page.
+func isIsolated(token *model.APIToken) bool {
+	return token != nil && token.TokenType == model.TokenTypeStatusPage
+}
+
 // GET /api/v1/summary
-func (h *APIHandler) handleSummary(w http.ResponseWriter, r *http.Request) {
+func (h *APIHandler) handleSummary(w http.ResponseWriter, r *http.Request, token *model.APIToken) {
 	if r.Method != http.MethodGet {
 		h.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
-	monitors, _ := h.monitorRepo.GetAll()
-	pages, _ := h.statusPageRepo.GetAll()
+	var monitors []model.Monitor
+	var totalPages int
+	if isIsolated(token) {
+		monitors, _ = h.monitorRepo.GetByStatusPage(token.StatusPageID)
+		totalPages = 1
+	} else {
+		monitors, _ = h.monitorRepo.GetAll()
+		pages, _ := h.statusPageRepo.GetAll()
+		totalPages = len(pages)
+	}
 
 	up, down, degraded, pending := 0, 0, 0, 0
 	for _, m := range monitors {
@@ -180,17 +209,20 @@ func (h *APIHandler) handleSummary(w http.ResponseWriter, r *http.Request) {
 			"degraded": degraded,
 			"pending":  pending,
 		},
-		"total_status_pages": len(pages),
+		"total_status_pages": totalPages,
 		"time":               time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
 // /api/v1/monitors
-func (h *APIHandler) handleMonitors(w http.ResponseWriter, r *http.Request, parts []string) {
+func (h *APIHandler) handleMonitors(w http.ResponseWriter, r *http.Request, parts []string, token *model.APIToken) {
 	if len(parts) == 0 {
 		switch r.Method {
 		case http.MethodGet:
 			spID := r.URL.Query().Get("status_page_id")
+			if isIsolated(token) {
+				spID = token.StatusPageID
+			}
 			var list []model.Monitor
 			var err error
 			if spID != "" {
@@ -231,6 +263,13 @@ func (h *APIHandler) handleMonitors(w http.ResponseWriter, r *http.Request, part
 			if m.ExpectedCode <= 0 {
 				m.ExpectedCode = 200
 			}
+			if isIsolated(token) {
+				if m.StatusPageID != "" && m.StatusPageID != token.StatusPageID {
+					h.writeError(w, http.StatusForbidden, "Forbidden: token is isolated to a different status page")
+					return
+				}
+				m.StatusPageID = token.StatusPageID
+			}
 
 			if err := h.monitorRepo.Create(&m); err != nil {
 				h.writeError(w, http.StatusInternalServerError, "Failed to create monitor: "+err.Error())
@@ -267,8 +306,74 @@ func (h *APIHandler) handleMonitors(w http.ResponseWriter, r *http.Request, part
 	}
 
 	id := parts[0]
+	if isIsolated(token) {
+		existingMon, err := h.monitorRepo.GetByID(id)
+		if err != nil || existingMon == nil {
+			h.writeError(w, http.StatusNotFound, "Monitor not found")
+			return
+		}
+		if existingMon.StatusPageID != token.StatusPageID {
+			h.writeError(w, http.StatusForbidden, "Forbidden: monitor belongs to a different status page")
+			return
+		}
+	}
+
 	if len(parts) == 2 {
 		action := parts[1]
+		if action == "logs" {
+			if r.Method != http.MethodGet {
+				h.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+				return
+			}
+			limit := 50
+			if lStr := r.URL.Query().Get("limit"); lStr != "" {
+				if parsed, err := strconv.Atoi(lStr); err == nil && parsed > 0 {
+					limit = parsed
+				}
+			}
+			if limit > 500 {
+				limit = 500
+			}
+			page := 1
+			if pStr := r.URL.Query().Get("page"); pStr != "" {
+				if parsed, err := strconv.Atoi(pStr); err == nil && parsed > 0 {
+					page = parsed
+				}
+			}
+			offset := (page - 1) * limit
+			if oStr := r.URL.Query().Get("offset"); oStr != "" {
+				if parsed, err := strconv.Atoi(oStr); err == nil && parsed >= 0 {
+					offset = parsed
+					page = (offset / limit) + 1
+				}
+			}
+			statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+			q := strings.TrimSpace(r.URL.Query().Get("q"))
+			if q == "" {
+				q = strings.TrimSpace(r.URL.Query().Get("query"))
+			}
+
+			logs, total, err := h.checkRepo.GetLogsPaginated(id, statusFilter, q, limit, offset)
+			if err != nil {
+				h.writeError(w, http.StatusInternalServerError, "Failed to fetch monitor logs: "+err.Error())
+				return
+			}
+			if logs == nil {
+				logs = []model.CheckLog{}
+			}
+			totalPages := (total + limit - 1) / limit
+			if totalPages < 1 {
+				totalPages = 1
+			}
+			h.writeJSON(w, http.StatusOK, map[string]any{
+				"logs":        logs,
+				"total":       total,
+				"page":        page,
+				"limit":       limit,
+				"total_pages": totalPages,
+			})
+			return
+		}
 		if r.Method != http.MethodPost {
 			h.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 			return
@@ -329,10 +434,19 @@ func (h *APIHandler) handleMonitors(w http.ResponseWriter, r *http.Request, part
 }
 
 // /api/v1/status-pages
-func (h *APIHandler) handleStatusPages(w http.ResponseWriter, r *http.Request, parts []string) {
+func (h *APIHandler) handleStatusPages(w http.ResponseWriter, r *http.Request, parts []string, token *model.APIToken) {
 	if len(parts) == 0 {
 		switch r.Method {
 		case http.MethodGet:
+			if isIsolated(token) {
+				p, err := h.statusPageRepo.GetByID(token.StatusPageID)
+				if err != nil || p == nil {
+					h.writeJSON(w, http.StatusOK, []model.StatusPage{})
+					return
+				}
+				h.writeJSON(w, http.StatusOK, []model.StatusPage{*p})
+				return
+			}
 			pages, err := h.statusPageRepo.GetAll()
 			if err != nil {
 				h.writeError(w, http.StatusInternalServerError, err.Error())
@@ -344,6 +458,10 @@ func (h *APIHandler) handleStatusPages(w http.ResponseWriter, r *http.Request, p
 			h.writeJSON(w, http.StatusOK, pages)
 
 		case http.MethodPost:
+			if isIsolated(token) {
+				h.writeError(w, http.StatusForbidden, "Forbidden: status_page isolated tokens cannot create status pages")
+				return
+			}
 			var p model.StatusPage
 			if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 				h.writeError(w, http.StatusBadRequest, "Invalid JSON body: "+err.Error())
@@ -378,6 +496,18 @@ func (h *APIHandler) handleStatusPages(w http.ResponseWriter, r *http.Request, p
 	}
 
 	id := parts[0]
+	if isIsolated(token) {
+		spCheck, err := h.statusPageRepo.FindByIDOrSlug(id)
+		if err != nil || spCheck == nil {
+			h.writeError(w, http.StatusNotFound, "Status page not found")
+			return
+		}
+		if spCheck.ID != token.StatusPageID {
+			h.writeError(w, http.StatusForbidden, "Forbidden: token is isolated to a different status page")
+			return
+		}
+	}
+
 	if len(parts) >= 2 && parts[1] == "monitors" {
 		sp, err := h.statusPageRepo.FindByIDOrSlug(id)
 		if err != nil || sp == nil {
@@ -465,6 +595,10 @@ func (h *APIHandler) handleStatusPages(w http.ResponseWriter, r *http.Request, p
 		h.writeJSON(w, http.StatusOK, p)
 
 	case http.MethodDelete:
+		if isIsolated(token) {
+			h.writeError(w, http.StatusForbidden, "Forbidden: status_page isolated tokens cannot delete status pages")
+			return
+		}
 		if err := h.statusPageRepo.Delete(id); err != nil {
 			h.writeError(w, http.StatusInternalServerError, "Failed to delete status page: "+err.Error())
 			return
@@ -477,11 +611,14 @@ func (h *APIHandler) handleStatusPages(w http.ResponseWriter, r *http.Request, p
 }
 
 // /api/v1/incidents
-func (h *APIHandler) handleIncidents(w http.ResponseWriter, r *http.Request, parts []string) {
+func (h *APIHandler) handleIncidents(w http.ResponseWriter, r *http.Request, parts []string, token *model.APIToken) {
 	if len(parts) == 0 {
 		switch r.Method {
 		case http.MethodGet:
 			spID := r.URL.Query().Get("status_page_id")
+			if isIsolated(token) {
+				spID = token.StatusPageID
+			}
 			var list []model.Incident
 			var err error
 			if spID != "" {
@@ -515,6 +652,13 @@ func (h *APIHandler) handleIncidents(w http.ResponseWriter, r *http.Request, par
 			if inc.Severity == "" {
 				inc.Severity = "minor"
 			}
+			if isIsolated(token) {
+				if inc.StatusPageID != "" && inc.StatusPageID != token.StatusPageID {
+					h.writeError(w, http.StatusForbidden, "Forbidden: token is isolated to a different status page")
+					return
+				}
+				inc.StatusPageID = token.StatusPageID
+			}
 
 			initialMsg := "Incident reported"
 			if len(inc.Updates) > 0 && inc.Updates[0].Message != "" {
@@ -537,6 +681,17 @@ func (h *APIHandler) handleIncidents(w http.ResponseWriter, r *http.Request, par
 	}
 
 	id := parts[0]
+	if isIsolated(token) {
+		existingInc, err := h.incidentRepo.GetByID(id)
+		if err != nil || existingInc == nil {
+			h.writeError(w, http.StatusNotFound, "Incident not found")
+			return
+		}
+		if existingInc.StatusPageID != token.StatusPageID {
+			h.writeError(w, http.StatusForbidden, "Forbidden: incident belongs to a different status page")
+			return
+		}
+	}
 	if len(parts) == 2 && parts[1] == "updates" && r.Method == http.MethodPost {
 		var update struct {
 			Status  string `json:"status"`
@@ -579,8 +734,78 @@ func (h *APIHandler) handleIncidents(w http.ResponseWriter, r *http.Request, par
 	}
 }
 
+// GET /api/v1/logs
+func (h *APIHandler) handleSystemLogs(w http.ResponseWriter, r *http.Request, token *model.APIToken) {
+	if isIsolated(token) {
+		h.writeError(w, http.StatusForbidden, "Forbidden: only global admin tokens can query system logs")
+		return
+	}
+	if r.Method != http.MethodGet {
+		h.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if h.logRepo == nil {
+		h.writeJSON(w, http.StatusOK, []model.SystemLog{})
+		return
+	}
+
+	level := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("level")))
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		q = strings.TrimSpace(r.URL.Query().Get("query"))
+	}
+	limit := 100
+	if lStr := r.URL.Query().Get("limit"); lStr != "" {
+		if parsed, err := strconv.Atoi(lStr); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	page := 1
+	if pStr := r.URL.Query().Get("page"); pStr != "" {
+		if parsed, err := strconv.Atoi(pStr); err == nil && parsed > 0 {
+			page = parsed
+		}
+	}
+	offset := (page - 1) * limit
+	if oStr := r.URL.Query().Get("offset"); oStr != "" {
+		if parsed, err := strconv.Atoi(oStr); err == nil && parsed >= 0 {
+			offset = parsed
+			page = (offset / limit) + 1
+		}
+	}
+
+	logs, err := h.logRepo.GetLogs(level, source, q, limit, offset)
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "Failed to query system logs: "+err.Error())
+		return
+	}
+	total, _ := h.logRepo.CountLogs(level, source, q)
+	if logs == nil {
+		logs = []model.SystemLog{}
+	}
+	totalPages := (total + limit - 1) / limit
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	h.writeJSON(w, http.StatusOK, map[string]any{
+		"logs":        logs,
+		"total":       total,
+		"page":        page,
+		"limit":       limit,
+		"total_pages": totalPages,
+	})
+}
+
 // /api/v1/tokens
-func (h *APIHandler) handleTokens(w http.ResponseWriter, r *http.Request, parts []string) {
+func (h *APIHandler) handleTokens(w http.ResponseWriter, r *http.Request, parts []string, token *model.APIToken) {
+	if isIsolated(token) {
+		h.writeError(w, http.StatusForbidden, "Forbidden: only global admin tokens can manage API tokens")
+		return
+	}
 	if len(parts) == 0 {
 		switch r.Method {
 		case http.MethodGet:
@@ -596,7 +821,10 @@ func (h *APIHandler) handleTokens(w http.ResponseWriter, r *http.Request, parts 
 
 		case http.MethodPost:
 			var req struct {
-				Name string `json:"name"`
+				Name         string `json:"name"`
+				Policy       string `json:"policy"`
+				TokenType    string `json:"token_type"`
+				StatusPageID string `json:"status_page_id"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				h.writeError(w, http.StatusBadRequest, "Invalid JSON body: "+err.Error())
@@ -608,12 +836,12 @@ func (h *APIHandler) handleTokens(w http.ResponseWriter, r *http.Request, parts 
 				return
 			}
 
-			token, err := h.tokenRepo.Create(req.Name)
+			created, err := h.tokenRepo.CreateWithScope(req.Name, req.Policy, req.TokenType, req.StatusPageID)
 			if err != nil {
-				h.writeError(w, http.StatusInternalServerError, "Failed to generate token: "+err.Error())
+				h.writeError(w, http.StatusBadRequest, "Failed to generate token: "+err.Error())
 				return
 			}
-			h.writeJSON(w, http.StatusCreated, token)
+			h.writeJSON(w, http.StatusCreated, created)
 
 		default:
 			h.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")

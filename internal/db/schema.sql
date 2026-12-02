@@ -173,6 +173,9 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     name TEXT NOT NULL,
     token_prefix TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
+    policy TEXT NOT NULL DEFAULT 'write',
+    token_type TEXT NOT NULL DEFAULT 'admin',
+    status_page_id TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_used_at DATETIME
 );

@@ -116,7 +116,8 @@
                 {{ if gt .LastLatencyMs 0 }}{{ .LastLatencyMs }}ms{{ else }}-{{ end }}
               </td>
 
-              <td class="py-3 px-4 whitespace-nowrap text-right space-x-2">
+              <td class="py-3 px-4 whitespace-nowrap text-right">
+                <div class="inline-flex items-center justify-end gap-1.5">
                 <button hx-post="/admin/monitors/{{ .ID }}/check"
                         hx-swap="none"
                         class="px-2 py-1 rounded bg-[var(--bg-subtle)] hover:bg-[var(--border-color)] border border-[var(--border-color)] text-[var(--text-main)] transition-colors">
@@ -130,6 +131,12 @@
                   </button>
                 </form>
 
+                <button type="button"
+                        onclick="openEditMonitorModal('{{ .ID }}')"
+                        class="px-2 py-1 rounded bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 transition-colors">
+                  Edit
+                </button>
+
                 <button hx-get="/admin/monitors/{{ .ID }}/diagnostics"
                         hx-target="#diagnostics-drawer-body"
                         onclick="document.getElementById('diagnostics-drawer').classList.remove('hidden')"
@@ -142,6 +149,7 @@
                     Delete
                   </button>
                 </form>
+                </div>
               </td>
             </tr>
             {{ end }}
@@ -474,6 +482,126 @@
   </div>
 </div>
 
+<!-- Modal: Edit Monitor -->
+<div id="edit-monitor-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+  <div class="modal-card max-w-xl w-full p-6 relative my-8">
+    <div class="flex items-center justify-between pb-4 border-b border-[var(--border-color)] mb-5">
+      <h3 class="text-base font-bold text-[var(--text-main)]">Edit Monitor</h3>
+      <button onclick="document.getElementById('edit-monitor-modal').classList.add('hidden')" class="text-[var(--text-muted)] hover:text-[var(--text-main)] text-xl font-bold">&times;</button>
+    </div>
+
+    <form id="edit-monitor-form" method="POST" action="" class="space-y-4 text-xs">
+      <div>
+        <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Friendly Name</label>
+        <input type="text" id="edit-mon-name" name="name" required class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)]">
+      </div>
+
+      <div class="grid grid-cols-3 gap-3">
+        <div>
+          <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Protocol</label>
+          <select id="edit-mon-proto" name="protocol" onchange="toggleEditProtocolFields(this.value)" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)]">
+            <option value="https">HTTPS</option>
+            <option value="http">HTTP</option>
+            <option value="tcp">TCP Port</option>
+            <option value="smtp">SMTP</option>
+          </select>
+        </div>
+        <div class="col-span-2">
+          <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Target (URL or Host:Port)</label>
+          <input type="text" id="edit-mon-target" name="target" required class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] font-mono">
+        </div>
+      </div>
+
+      <!-- HTTP-specific settings -->
+      <div id="edit-http-options" class="space-y-4 pt-3 border-t border-[var(--border-color)]">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">HTTP Method</label>
+            <select id="edit-mon-method" name="method" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)]">
+              <option value="GET">GET</option>
+              <option value="HEAD">HEAD</option>
+              <option value="POST">POST</option>
+              <option value="PUT">PUT</option>
+              <option value="PATCH">PATCH</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Expected Status</label>
+            <input type="number" id="edit-mon-code" name="expected_code" value="200" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] font-mono">
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Authentication</label>
+          <select id="edit-mon-auth-type" name="auth_type" onchange="toggleEditAuthFields(this.value)" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)]">
+            <option value="none">None</option>
+            <option value="bearer">Bearer Token</option>
+            <option value="basic">Basic Auth</option>
+          </select>
+        </div>
+
+        <div id="edit-auth-bearer-field" class="hidden">
+          <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Bearer Token</label>
+          <input type="password" id="edit-mon-token" name="auth_token" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] font-mono">
+        </div>
+
+        <div id="edit-auth-basic-fields" class="hidden grid grid-cols-2 gap-3">
+          <div>
+            <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Username</label>
+            <input type="text" id="edit-mon-user" name="auth_user" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)]">
+          </div>
+          <div>
+            <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Password</label>
+            <input type="password" id="edit-mon-pass" name="auth_pass" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)]">
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Custom Headers (JSON)</label>
+          <input type="text" id="edit-mon-headers" name="headers_json" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] font-mono text-[11px]">
+        </div>
+
+        <div>
+          <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Request Body (optional)</label>
+          <textarea id="edit-mon-body" name="body" rows="2" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] font-mono text-[11px]"></textarea>
+        </div>
+      </div>
+
+      <div id="edit-keyword-tls-options" class="space-y-4 pt-3 border-t border-[var(--border-color)]">
+        <div>
+          <label id="edit-keyword-label" class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Keyword Assertion (optional)</label>
+          <input type="text" id="edit-mon-keyword" name="keyword" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)]">
+        </div>
+
+        <div class="flex items-center gap-2">
+          <input type="checkbox" id="edit-mon-tls" name="skip_tls_verify" value="true" class="rounded border-[var(--border-color)]">
+          <label for="edit-mon-tls" class="text-xs text-[var(--text-muted)] cursor-pointer">Ignore self-signed SSL/TLS certificates (skip verify)</label>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-3 pt-3 border-t border-[var(--border-color)]">
+        <div>
+          <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Interval (sec)</label>
+          <input type="number" id="edit-mon-interval" name="interval_sec" min="5" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] font-mono">
+        </div>
+        <div>
+          <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Timeout (sec)</label>
+          <input type="number" id="edit-mon-timeout" name="timeout_sec" min="1" max="60" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] font-mono">
+        </div>
+        <div>
+          <label class="block font-semibold text-[var(--text-muted)] uppercase mb-1">Retries</label>
+          <input type="number" id="edit-mon-retries" name="retry_count" min="1" max="10" class="w-full px-3 py-2 bg-[var(--bg-subtle)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] font-mono">
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-4 border-t border-[var(--border-color)]">
+        <button type="button" onclick="document.getElementById('edit-monitor-modal').classList.add('hidden')" class="px-4 py-2 bg-[var(--bg-subtle)] rounded-lg text-[var(--text-muted)]">Cancel</button>
+        <button type="submit" class="btn-primary px-5 py-2">Save Changes</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Modal: New Incident for this page -->
 <div id="incident-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
   <div class="modal-card max-w-xl w-full p-6 relative my-8">
@@ -690,6 +818,76 @@ function openEditIncidentModal(id, title, status, severity, createdAt, resolvedA
   document.getElementById('edit-inc-start').value = schedStart;
   document.getElementById('edit-inc-end').value = schedEnd;
   document.getElementById('edit-incident-modal').classList.remove('hidden');
+}
+
+function toggleEditProtocolFields(proto) {
+  const httpOpts = document.getElementById('edit-http-options');
+  const kwOpts = document.getElementById('edit-keyword-tls-options');
+  const targetInput = document.getElementById('edit-mon-target');
+  const kwLabel = document.getElementById('edit-keyword-label');
+  const kwInput = document.getElementById('edit-mon-keyword');
+
+  if (proto === 'http' || proto === 'https') {
+    httpOpts.classList.remove('hidden');
+    kwOpts.classList.remove('hidden');
+    if (targetInput) targetInput.placeholder = 'https://api.example.com/health';
+    if (kwLabel) kwLabel.textContent = 'Keyword Assertion (optional)';
+    if (kwInput) kwInput.placeholder = 'Status OK';
+  } else if (proto === 'smtp') {
+    httpOpts.classList.add('hidden');
+    kwOpts.classList.remove('hidden');
+    if (targetInput) targetInput.placeholder = '127.0.0.1:25 or mail.example.com:25';
+    if (kwLabel) kwLabel.textContent = 'Greeting Banner Keyword Assertion (optional)';
+    if (kwInput) kwInput.placeholder = 'e.g. Stalwart, ESMTP or 220';
+  } else {
+    httpOpts.classList.add('hidden');
+    kwOpts.classList.add('hidden');
+    if (targetInput) targetInput.placeholder = '127.0.0.1:5432 or db.example.com:3306';
+  }
+}
+
+function toggleEditAuthFields(val) {
+  const bearer = document.getElementById('edit-auth-bearer-field');
+  const basic = document.getElementById('edit-auth-basic-fields');
+  bearer.classList.add('hidden');
+  basic.classList.add('hidden');
+  if (val === 'bearer') bearer.classList.remove('hidden');
+  if (val === 'basic') basic.classList.remove('hidden');
+}
+
+async function openEditMonitorModal(id) {
+  try {
+    const res = await fetch('/admin/monitors/' + id);
+    if (!res.ok) throw new Error('Status ' + res.status);
+    const mon = await res.json();
+
+    document.getElementById('edit-monitor-form').action = '/admin/monitors/' + mon.id + '/edit';
+    document.getElementById('edit-mon-name').value = mon.name || '';
+    document.getElementById('edit-mon-proto').value = mon.protocol || 'https';
+    document.getElementById('edit-mon-target').value = mon.target || '';
+    document.getElementById('edit-mon-method').value = mon.method || 'GET';
+    document.getElementById('edit-mon-code').value = mon.expected_code || 200;
+
+    document.getElementById('edit-mon-auth-type').value = mon.auth_type || 'none';
+    document.getElementById('edit-mon-token').value = mon.auth_token || '';
+    document.getElementById('edit-mon-user').value = mon.auth_user || '';
+    document.getElementById('edit-mon-pass').value = mon.auth_pass || '';
+    toggleEditAuthFields(mon.auth_type || 'none');
+
+    document.getElementById('edit-mon-headers').value = mon.headers_json || '';
+    document.getElementById('edit-mon-body').value = mon.body || '';
+    document.getElementById('edit-mon-keyword').value = mon.keyword || '';
+    document.getElementById('edit-mon-tls').checked = !!mon.skip_tls_verify;
+
+    document.getElementById('edit-mon-interval').value = mon.interval_sec || 60;
+    document.getElementById('edit-mon-timeout').value = mon.timeout_sec || 10;
+    document.getElementById('edit-mon-retries').value = mon.retry_count || 2;
+
+    toggleEditProtocolFields(mon.protocol || 'https');
+    document.getElementById('edit-monitor-modal').classList.remove('hidden');
+  } catch (e) {
+    alert('Failed to load monitor details: ' + e);
+  }
 }
 
 window.addEventListener('DOMContentLoaded', () => {

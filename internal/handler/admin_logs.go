@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"uptime-monitor/internal/db"
@@ -35,7 +36,26 @@ func (h *AdminLogsHandler) ServeLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query().Get("q")
 
-	logs, _ := h.logRepo.GetLogs(level, source, query, 100, 0)
+	limit := 50
+	if lStr := r.URL.Query().Get("limit"); lStr != "" {
+		if parsed, err := strconv.Atoi(lStr); err == nil && parsed > 0 && parsed <= 500 {
+			limit = parsed
+		}
+	}
+	page := 1
+	if pStr := r.URL.Query().Get("page"); pStr != "" {
+		if parsed, err := strconv.Atoi(pStr); err == nil && parsed > 0 {
+			page = parsed
+		}
+	}
+	offset := (page - 1) * limit
+
+	logs, _ := h.logRepo.GetLogs(level, source, query, limit, offset)
+	total, _ := h.logRepo.CountLogs(level, source, query)
+	totalPages := (total + limit - 1) / limit
+	if totalPages < 1 {
+		totalPages = 1
+	}
 
 	var blacklist []any
 	if h.blacklistRepo != nil {
@@ -47,14 +67,22 @@ func (h *AdminLogsHandler) ServeLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]any{
-		"Title":     "Logs & Diagnostics",
-		"ActiveTab": "logs",
-		"Logs":      logs,
-		"Blacklist": blacklist,
-		"Level":     level,
-		"Source":    source,
-		"Query":     query,
-		"Unblocked": r.URL.Query().Get("unblocked") == "1",
+		"Title":      "Logs & Diagnostics",
+		"ActiveTab":  "logs",
+		"Logs":       logs,
+		"Blacklist":  blacklist,
+		"Level":      level,
+		"Source":     source,
+		"Query":      query,
+		"Page":       page,
+		"Limit":      limit,
+		"Total":      total,
+		"TotalPages": totalPages,
+		"HasPrev":    page > 1,
+		"HasNext":    page < totalPages,
+		"PrevPage":   page - 1,
+		"NextPage":   page + 1,
+		"Unblocked":  r.URL.Query().Get("unblocked") == "1",
 	}
 	_ = h.renderer.Render(w, "admin_logs", data)
 }

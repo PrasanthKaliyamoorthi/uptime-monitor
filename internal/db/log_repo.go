@@ -111,6 +111,34 @@ func (r *LogRepo) GetLogs(level, source, query string, limit, offset int) ([]mod
 	return list, nil
 }
 
+func (r *LogRepo) CountLogs(level, source, query string) (int, error) {
+	var conditions []string
+	var args []any
+
+	if level != "" && level != "ALL" {
+		conditions = append(conditions, "level = ?")
+		args = append(args, level)
+	}
+	if source != "" && source != "ALL" {
+		conditions = append(conditions, "source = ?")
+		args = append(args, source)
+	}
+	if query != "" {
+		conditions = append(conditions, "(message LIKE ? OR context_json LIKE ?)")
+		pattern := "%" + query + "%"
+		args = append(args, pattern, pattern)
+	}
+
+	whereSQL := ""
+	if len(conditions) > 0 {
+		whereSQL = "WHERE " + strings.Join(conditions, " AND ")
+	}
+
+	var total int
+	err := r.db.QueryRow(fmt.Sprintf("SELECT COUNT(*) FROM system_logs %s", whereSQL), args...).Scan(&total)
+	return total, err
+}
+
 func (r *LogRepo) PruneOldLogs(olderThan time.Time) (int64, error) {
 	res, err := r.db.Exec("DELETE FROM system_logs WHERE created_at < ?", olderThan)
 	if err != nil {

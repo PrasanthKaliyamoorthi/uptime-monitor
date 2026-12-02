@@ -132,6 +132,38 @@
       </table>
     </div>
   </div>
+  </div>
+
+  <!-- Pagination Bar -->
+  <div class="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 bg-[var(--bg-subtle)]/50 border-t border-[var(--border-color)] text-xs text-[var(--text-muted)]">
+    <div>
+      Page <span class="font-semibold text-[var(--text-main)]">{{ .Page }}</span> of <span class="font-semibold text-[var(--text-main)]">{{ .TotalPages }}</span>
+      ({{ .Total }} total entries)
+    </div>
+    <div class="flex items-center gap-2">
+      {{ if .HasPrev }}
+      <a href="/admin/logs?level={{ .Level }}&source={{ .Source }}&q={{ .Query }}&limit={{ .Limit }}&page={{ .PrevPage }}"
+         class="px-3 py-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--border-color)] border border-[var(--border-color)] text-[var(--text-main)] transition-colors">
+        &larr; Prev
+      </a>
+      {{ else }}
+      <span class="px-3 py-1.5 rounded bg-[var(--bg-card)]/40 border border-[var(--border-color)]/40 text-[var(--text-muted)]/50 cursor-not-allowed">
+        &larr; Prev
+      </span>
+      {{ end }}
+
+      {{ if .HasNext }}
+      <a href="/admin/logs?level={{ .Level }}&source={{ .Source }}&q={{ .Query }}&limit={{ .Limit }}&page={{ .NextPage }}"
+         class="px-3 py-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--border-color)] border border-[var(--border-color)] text-[var(--text-main)] transition-colors">
+        Next &rarr;
+      </a>
+      {{ else }}
+      <span class="px-3 py-1.5 rounded bg-[var(--bg-card)]/40 border border-[var(--border-color)]/40 text-[var(--text-muted)]/50 cursor-not-allowed">
+        Next &rarr;
+      </span>
+      {{ end }}
+    </div>
+  </div>
 </div>
 
 <script>

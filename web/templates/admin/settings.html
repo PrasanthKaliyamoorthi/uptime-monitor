@@ -111,20 +111,53 @@
     <!-- Generate Token Form -->
     <form method="POST" action="/admin/settings/tokens" class="p-4 bg-[var(--bg-subtle)] rounded-xl border border-[var(--border-color)] space-y-3">
       <div class="text-xs font-semibold text-[var(--text-main)]">Generate New API Token</div>
-      <div class="flex gap-2">
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
         <input type="text"
                name="name"
                required
-               placeholder="e.g. GitHub Actions, Prometheus Scraper, Ansible"
-               class="flex-1 px-3 py-2 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] text-xs placeholder:text-[var(--text-muted)]">
+               placeholder="e.g. GitHub Actions, Prometheus"
+               class="px-3 py-2 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] text-xs placeholder:text-[var(--text-muted)]">
+        <select name="policy" class="px-3 py-2 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] text-xs">
+          <option value="write">Policy: Write (Read &amp; Mutate)</option>
+          <option value="read">Policy: Read-Only (GET only)</option>
+        </select>
+        <select name="token_type" id="token-type-select" onchange="toggleTokenStatusPage()" class="px-3 py-2 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] text-xs">
+          <option value="admin">Type: Admin (Global Access)</option>
+          <option value="status_page">Type: Status Page Isolated (User)</option>
+        </select>
+      </div>
+      <div id="token-status-page-wrap" class="hidden">
+        <label class="block text-[11px] font-semibold text-[var(--text-muted)] uppercase mb-1">Isolated Status Page</label>
+        <select name="status_page_id" id="token-status-page-select" class="w-full px-3 py-2 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] text-xs">
+          <option value="">-- Select Status Page --</option>
+          {{ range .StatusPages }}
+          <option value="{{ .ID }}">{{ .Name }} (/status/{{ .Slug }})</option>
+          {{ end }}
+        </select>
+      </div>
+      <div class="flex items-center justify-between pt-1">
+        <p class="text-[11px] text-[var(--text-muted)]">
+          Pass via <code class="text-[var(--text-main)]">Authorization: Bearer &lt;token&gt;</code> or <code class="text-[var(--text-main)]">X-API-Key: &lt;token&gt;</code>.
+        </p>
         <button type="submit" class="btn-primary px-4 py-2 font-semibold text-xs whitespace-nowrap">
           + Create Token
         </button>
       </div>
-      <p class="text-[11px] text-[var(--text-muted)]">
-        Tokens use SHA-256 cryptographic hashing. Pass them via <code class="text-[var(--text-main)]">Authorization: Bearer &lt;token&gt;</code> or <code class="text-[var(--text-main)]">X-API-Key: &lt;token&gt;</code>.
-      </p>
     </form>
+    <script>
+      function toggleTokenStatusPage() {
+        var sel = document.getElementById('token-type-select');
+        var wrap = document.getElementById('token-status-page-wrap');
+        var spSel = document.getElementById('token-status-page-select');
+        if (sel && sel.value === 'status_page') {
+          wrap.classList.remove('hidden');
+          spSel.required = true;
+        } else {
+          wrap.classList.add('hidden');
+          spSel.required = false;
+        }
+      }
+    </script>
 
     <!-- Token List Table -->
     <div class="space-y-2">
@@ -136,6 +169,8 @@
             <tr>
               <th class="p-3 font-semibold">Name</th>
               <th class="p-3 font-semibold">Token Prefix</th>
+              <th class="p-3 font-semibold">Policy</th>
+              <th class="p-3 font-semibold">Scope / Type</th>
               <th class="p-3 font-semibold">Created</th>
               <th class="p-3 font-semibold">Last Used</th>
               <th class="p-3 font-semibold text-right">Actions</th>
@@ -146,6 +181,20 @@
             <tr class="hover:bg-[var(--bg-subtle)]/50 transition-colors">
               <td class="p-3 font-sans font-medium text-[var(--text-main)] text-xs">{{ .Name }}</td>
               <td class="p-3 text-[var(--text-muted)]"><code class="bg-[var(--bg-card)] px-1.5 py-0.5 rounded border border-[var(--border-color)]">{{ .TokenPrefix }}</code></td>
+              <td class="p-3 font-sans">
+                {{ if eq .Policy "read" }}
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-sky-500/15 text-sky-400 border border-sky-500/30">Read</span>
+                {{ else }}
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30">Write</span>
+                {{ end }}
+              </td>
+              <td class="p-3 font-sans">
+                {{ if eq .TokenType "status_page" }}
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/15 text-purple-400 border border-purple-500/30">Page: {{ .StatusPageName }}</span>
+                {{ else }}
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Admin (Global)</span>
+                {{ end }}
+              </td>
               <td class="p-3 text-[var(--text-muted)] font-sans">{{ .CreatedAt.Format "Jan 02, 2006 15:04" }}</td>
               <td class="p-3 font-sans">
                 {{ if .LastUsedAt }}

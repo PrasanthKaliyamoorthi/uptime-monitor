@@ -179,6 +179,9 @@ func InitDB(dbPathOrDSN string, driverOverride ...string) (*DB, error) {
 		_, _ = dbWrapped.Exec("ALTER TABLE monitors ADD COLUMN IF NOT EXISTS status_page_id TEXT;")
 		_, _ = dbWrapped.Exec("ALTER TABLE status_pages ADD COLUMN IF NOT EXISTS history_days INTEGER NOT NULL DEFAULT 60;")
 		_, _ = dbWrapped.Exec("ALTER TABLE status_pages ADD COLUMN IF NOT EXISTS logo_url TEXT;")
+		_, _ = dbWrapped.Exec("ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS policy TEXT NOT NULL DEFAULT 'write';")
+		_, _ = dbWrapped.Exec("ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS token_type TEXT NOT NULL DEFAULT 'admin';")
+		_, _ = dbWrapped.Exec("ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS status_page_id TEXT;")
 
 		_, _ = dbWrapped.Exec(`
 			UPDATE monitors 
@@ -230,6 +233,9 @@ func InitDB(dbPathOrDSN string, driverOverride ...string) (*DB, error) {
 	_, _ = dbWrapped.Exec("ALTER TABLE monitors ADD COLUMN status_page_id TEXT;")
 	_, _ = dbWrapped.Exec("ALTER TABLE status_pages ADD COLUMN history_days INTEGER NOT NULL DEFAULT 60;")
 	_, _ = dbWrapped.Exec("ALTER TABLE status_pages ADD COLUMN logo_url TEXT;")
+	_, _ = dbWrapped.Exec("ALTER TABLE api_tokens ADD COLUMN policy TEXT NOT NULL DEFAULT 'write';")
+	_, _ = dbWrapped.Exec("ALTER TABLE api_tokens ADD COLUMN token_type TEXT NOT NULL DEFAULT 'admin';")
+	_, _ = dbWrapped.Exec("ALTER TABLE api_tokens ADD COLUMN status_page_id TEXT;")
 	_, _ = dbWrapped.Exec(`CREATE TABLE IF NOT EXISTS admin_blacklist (
 		ip TEXT PRIMARY KEY,
 		reason TEXT NOT NULL,
